@@ -10,7 +10,7 @@ To ensure the security of your funds, it is critical that this tool is used in a
 
 1.  **Download/Save:** Save this repository to your local machine (e.g., download the ZIP and extract it).
 2.  **Disconnect:** Disconnect your computer from the internet (turn off Wi-Fi or unplug your ethernet cable).
-3.  **Open Locally:** Open the `index.html` file in your web browser while remaining offline.
+3.  **Open Locally:** Open the `paperwallet.html` file in your web browser while remaining offline.
 4.  **Generate:** Click the **Generate New Wallet** button to create a new address and recovery seed.
 5.  **Secure the Seed:** Write down the 12-word recovery seed on a physical piece of paper. **Never store your seed words digitally, on a cloud service, or enter them into any website.**
 6.  **Print:** Use the **Print Wallet** button to create a physical backup.
