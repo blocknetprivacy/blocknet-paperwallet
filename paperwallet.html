@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Blocknet Paper Wallet Generator</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+:root{--ac:#af0;--ac-h:#cf3}
+body{background:#000;color:#b0b0b0;font:15px/1.6 ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;padding:32px;max-width:800px;margin:0 auto}
+a{color:var(--ac)}a:hover{color:var(--ac-h)}
+h1{color:#eee;font-weight:normal;font-size:24px;margin:0 0 4px}
+h2{color:#eee;font-weight:normal;font-size:18px;margin:32px 0 16px;border-bottom:1px dashed #333;padding-bottom:8px;display:flex;align-items:center;gap:6px}
+.g{color:var(--ac)}.d{color:#555}
+.box{border:1px solid #333;padding:20px;margin:0 0 24px;background:#000}
+.warn{border-left:3px solid #664400;color:#b0b0b0;font-size:14px;line-height:1.6}
+.warn b{color:#fa0}
+#genBtn{background:var(--ac);border:0;color:#000;padding:12px 24px;cursor:pointer;font:inherit;font-weight:600;width:100%;margin-bottom:8px}
+#genBtn:hover{background:var(--ac-h)}
+#genBtn:disabled{background:#222;border:1px solid #333;color:#555;cursor:wait}
+#printBtn{background:#000;border:1px solid #333;color:#666;padding:10px 24px;cursor:pointer;font:inherit;width:100%;margin-top:8px}
+#printBtn:hover{background:#111;color:#eee}
+.seed-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.seed-word{background:#000;border:1px solid #222;padding:8px 10px;font-size:14px;color:#eee}
+.seed-word span{color:#555;font-size:12px;margin-right:4px}
+.addr{word-break:break-all;font-size:14px;color:#eee;line-height:1.6;user-select:all}
+.copy-btn{margin-left:auto;background:#000;border:1px solid #333;color:#666;font:13px/1 inherit;padding:4px 12px;cursor:pointer;text-transform:none;letter-spacing:0;font-weight:normal;transition:.15s}
+.copy-btn:hover{border-color:var(--ac);color:var(--ac)}
+.copy-btn.copied{border-color:var(--ac);color:var(--ac)}
+.selftest{font-size:13px;padding:12px 0}
+.selftest.pass{color:var(--ac)}
+.selftest.fail{color:#f44}
+.selftest.running{color:#555}
+footer{margin-top:48px;padding-top:24px;border-top:1px dashed #333;color:#444;font-size:13px;line-height:1.6}
+#output{display:none}
+@media print{
+  body{background:#fff;color:#000;padding:10px}
+  .warn,#genBtn,#printBtn,.selftest,footer,.copy-btn,.d{display:none}
+  h1{color:#000}
+  h2{color:#000;border-color:#ccc}
+  h2 span:first-child{color:#000!important}
+  .g{color:#060}
+  .box{border-color:#999;background:#fff}
+  .seed-word{background:#f5f5f5;border-color:#999;color:#000}
+  .seed-word span{color:#666}
+  .addr{color:#000}
+  #output{display:block!important}
+}
+@media(max-width:600px){body{padding:16px}h1{font-size:20px}.seed-grid{grid-template-columns:repeat(2,1fr)}}
+</style>
+</head>
+<body>
+<h1><span class="g">$</span> blocknet <span class="d">paper wallet</span></h1>
+<p class="d" style="font-size:13px;margin-bottom:24px">offline wallet generator</p>
+
+<div class="box warn">
+  <b>&#9888; security:</b> disconnect from the internet before generating.
+  save this file locally, open it offline, generate your wallet, print it, and
+  close the page. never enter your seed words on any website.
+</div>
+
+<button id="genBtn" onclick="generate()">Generate New Wallet</button>
+
+<div id="output">
+  <h2><span style="color:#f44">#</span> recovery seed &mdash; keep secret <button class="copy-btn" onclick="copyText('seed')">copy</button></h2>
+  <div class="box">
+    <div class="seed-grid" id="seedGrid"></div>
+  </div>
+
+  <h2><span class="g">#</span> blocknet address <button class="copy-btn" onclick="copyText('addr')">copy</button></h2>
+  <div class="box">
+    <div class="addr" id="addrBox"></div>
+  </div>
+
+  <button id="printBtn" onclick="window.print()">Print Wallet</button>
+</div>
+
+<div class="selftest running" id="selftest">running self-test&hellip;</div>
+<footer>
+  all cryptography runs locally in your browser. no data leaves this page.<br>
+  source matches blocknet node key derivation (ristretto255 + bip39 + sha3-256).
+</footer>
+
+<script>
+"use strict";
+
+// ============================================================================
+// Field arithmetic mod p = 2^255 - 19
+// ============================================================================
+const P  = (1n << 255n) - 19n;
+const L  = (1n << 252n) + 27742317777372353535851937790883648493n;
+const ED = 37095705934669439343138083508754565189542113879843219016388785533085940283555n;
+const SQRT_M1 = 19681161376707505956807079304988542015446066515923890162744021073123829784752n;
+const INVSQRT_A_MINUS_D = 54469307008909316920995813868745141605393597292927456921205312896311721017578n;
+const BX = 15112221349535400772501151409588531511454012693041857206046113283949847762202n;
+const BY = 46316835694926478169428394003475163141307993866256225615783033603165251855960n;
+
+function fm(a){ a = a % P; return a < 0n ? a + P : a; }
+function fa(a,b){ return fm(a+b); }
+function fs(a,b){ return fm(a-b); }
+function fl(a,b){ return fm(a*b); }
+function fq(a){ return fm(a*a); }
+function fp(b,e){ b=fm(b); let r=1n; while(e>0n){ if(e&1n) r=fl(r,b); b=fl(b,b); e>>=1n; } return r; }
+function fi(a){ return fp(a, P-2n); }
+function fn(a){ return (fm(a) & 1n) === 1n; } // is negative (odd)
+function fab(a){ a=fm(a); return fn(a) ? fm(P-a) : a; }
+function fe(a,b){ return fm(a) === fm(b); }
+function f2b(x){ x=fm(x); const b=new Uint8Array(32); for(let i=0;i<32;i++){b[i]=Number(x&0xFFn);x>>=8n;} return b; }
+
+// SQRT_RATIO_M1: returns [wasSquare, r] where r = abs(sqrt(u/v)) or abs(sqrt(u/v)*sqrt(-1))
+function sqrtRatio(u, v){
+  const v3=fl(fq(v),v), v7=fl(fq(v3),v);
+  let r=fl(fl(u,v3), fp(fl(u,v7), (P-5n)>>3n));
+  const ck=fl(v,fq(r)), nu=fm(P-fm(u));
+  const ok=fe(ck,u), flip=fe(ck,nu), flipI=fe(ck,fl(nu,SQRT_M1));
+  if(flip||flipI) r=fl(r,SQRT_M1);
+  r=fab(r);
+  return [ok||flip, r];
+}
+
+// ============================================================================
+// Extended Edwards point arithmetic  (a = -1)
+// ============================================================================
+function ptAdd([X1,Y1,Z1,T1],[X2,Y2,Z2,T2]){
+  const A=fl(X1,X2), B=fl(Y1,Y2), C=fl(fl(T1,ED),T2), DD=fl(Z1,Z2);
+  const E=fs(fl(fa(X1,Y1),fa(X2,Y2)),fa(A,B)), F=fs(DD,C), G=fa(DD,C), H=fa(B,A);
+  return [fl(E,F), fl(G,H), fl(F,G), fl(E,H)];
+}
+function ptDbl([X,Y,Z]){
+  const A=fq(X), B=fq(Y), C=fl(2n,fq(Z)), DD=fm(P-A);
+  const E=fs(fq(fa(X,Y)),fa(A,B)), G=fa(DD,B), F=fs(G,C), H=fs(DD,B);
+  return [fl(E,F), fl(G,H), fl(F,G), fl(E,H)];
+}
+function ptMul(s, pt){
+  let r=[0n,1n,1n,0n]; // identity
+  let t=[...pt];
+  while(s>0n){ if(s&1n) r=ptAdd(r,t); t=ptDbl(t); s>>=1n; }
+  return r;
+}
+
+// ============================================================================
+// Ristretto255 encoding  (RFC 9496 / curve25519-dalek)
+// ============================================================================
+function ristEnc([X,Y,Z,T]){
+  const u1=fl(fa(Z,Y),fs(Z,Y)), u2=fl(X,Y);
+  const [,inv]=sqrtRatio(1n, fl(u1,fq(u2)));
+  const d1=fl(inv,u1), d2=fl(inv,u2), zi=fl(fl(d1,d2),T);
+  const ix=fl(X,SQRT_M1), iy=fl(Y,SQRT_M1), ed=fl(d1,INVSQRT_A_MINUS_D);
+  const rot=fn(fl(T,zi));
+  let x=rot?iy:X, y=rot?ix:Y, di=rot?ed:d2;
+  if(fn(fl(x,zi))) y=fm(P-y);
+  let s=fl(di,fs(Z,y));
+  s=fab(s);
+  return f2b(s);
+}
+
+// ============================================================================
+// Scalar reduction (64 bytes LE → scalar mod L)
+// ============================================================================
+function scRed(b){
+  let n=0n; for(let i=0;i<64;i++) n|=BigInt(b[i])<<BigInt(i*8);
+  return ((n%L)+L)%L;
+}
+
+// ============================================================================
+// SHA3-256 (FIPS 202 Keccak)
+// ============================================================================
+const M64=(1n<<64n)-1n;
+function rot64(x,n){ n=BigInt(n); return ((x<<n)|(x>>(64n-n)))&M64; }
+const KRC=[0x1n,0x8082n,0x800000000000808an,0x8000000080008000n,0x808bn,0x80000001n,0x8000000080008081n,0x8000000000008009n,0x8an,0x88n,0x80008009n,0x8000000an,0x8000808bn,0x800000000000008bn,0x8000000000008089n,0x8000000000008003n,0x8000000000008002n,0x8000000000000080n,0x800an,0x800000008000000an,0x8000000080008081n,0x8000000000008080n,0x80000001n,0x8000000080008008n];
+const KROT=[[0,1,62,28,27],[36,44,6,55,20],[3,10,43,25,39],[41,45,15,21,8],[18,2,61,56,14]];
+function keccakF(s){
+  for(let rnd=0;rnd<24;rnd++){
+    const C=[0n,0n,0n,0n,0n];
+    for(let x=0;x<5;x++) C[x]=s[x]^s[x+5]^s[x+10]^s[x+15]^s[x+20];
+    for(let x=0;x<5;x++){
+      const d=C[(x+4)%5]^rot64(C[(x+1)%5],1);
+      for(let y=0;y<25;y+=5) s[x+y]=(s[x+y]^d)&M64;
+    }
+    const t=new Array(25);
+    for(let x=0;x<5;x++) for(let y=0;y<5;y++) t[y+5*((2*x+3*y)%5)]=rot64(s[x+5*y],KROT[y][x]);
+    for(let y=0;y<25;y+=5) for(let x=0;x<5;x++)
+      s[x+y]=(t[x+y]^((~t[(x+1)%5+y]&M64)&t[(x+2)%5+y]))&M64;
+    s[0]=(s[0]^KRC[rnd])&M64;
+  }
+}
+function sha3_256(data){
+  const rate=136; let st=new Array(25).fill(0n); let off=0;
+  const absorbBlock=(buf,start)=>{
+    for(let i=0;i<17;i++){
+      let lane=0n; const base=start+i*8;
+      for(let j=0;j<8;j++) lane|=BigInt(buf[base+j])<<BigInt(j*8);
+      st[i]^=lane;
+    }
+    keccakF(st);
+  };
+  while(off+rate<=data.length){ absorbBlock(data,off); off+=rate; }
+  const pad=new Uint8Array(rate);
+  const rem=data.length-off;
+  for(let i=0;i<rem;i++) pad[i]=data[off+i];
+  pad[rem]=0x06; pad[rate-1]|=0x80;
+  absorbBlock(pad,0);
+  const out=new Uint8Array(32);
+  for(let i=0;i<4;i++){ const lane=st[i]; for(let j=0;j<8;j++) out[i*8+j]=Number((lane>>BigInt(j*8))&0xFFn); }
+  return out;
+}
+
+// ============================================================================
+// Base58
+// ============================================================================
+const B58='123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+function b58enc(bytes){
+  let n=0n; for(let i=0;i<bytes.length;i++) n=n*256n+BigInt(bytes[i]);
+  let r=''; while(n>0n){ r=B58[Number(n%58n)]+r; n/=58n; }
+  for(let i=0;i<bytes.length&&bytes[i]===0;i++) r='1'+r;
+  return r;
+}
+
+// ============================================================================
+// BIP39 wordlist (2048 words, standard English)
+// ============================================================================
+const WORDLIST="abandon,ability,able,about,above,absent,absorb,abstract,absurd,abuse,access,accident,account,accuse,achieve,acid,acoustic,acquire,across,act,action,actor,actress,actual,adapt,add,addict,address,adjust,admit,adult,advance,advice,aerobic,affair,afford,afraid,again,age,agent,agree,ahead,aim,air,airport,aisle,alarm,album,alcohol,alert,alien,all,alley,allow,almost,alone,alpha,already,also,alter,always,amateur,amazing,among,amount,amused,analyst,anchor,ancient,anger,angle,angry,animal,ankle,announce,annual,another,answer,antenna,antique,anxiety,any,apart,apology,appear,apple,approve,april,arch,arctic,area,arena,argue,arm,armed,armor,army,around,arrange,arrest,arrive,arrow,art,artefact,artist,artwork,ask,aspect,assault,asset,assist,assume,asthma,athlete,atom,attack,attend,attitude,attract,auction,audit,august,aunt,author,auto,autumn,average,avocado,avoid,awake,aware,away,awesome,awful,awkward,axis,baby,bachelor,bacon,badge,bag,balance,balcony,ball,bamboo,banana,banner,bar,barely,bargain,barrel,base,basic,basket,battle,beach,bean,beauty,because,become,beef,before,begin,behave,behind,believe,below,belt,bench,benefit,best,betray,better,between,beyond,bicycle,bid,bike,bind,biology,bird,birth,bitter,black,blade,blame,blanket,blast,bleak,bless,blind,blood,blossom,blouse,blue,blur,blush,board,boat,body,boil,bomb,bone,bonus,book,boost,border,boring,borrow,boss,bottom,bounce,box,boy,bracket,brain,brand,brass,brave,bread,breeze,brick,bridge,brief,bright,bring,brisk,broccoli,broken,bronze,broom,brother,brown,brush,bubble,buddy,budget,buffalo,build,bulb,bulk,bullet,bundle,bunker,burden,burger,burst,bus,business,busy,butter,buyer,buzz,cabbage,cabin,cable,cactus,cage,cake,call,calm,camera,camp,can,canal,cancel,candy,cannon,canoe,canvas,canyon,capable,capital,captain,car,carbon,card,cargo,carpet,carry,cart,case,cash,casino,castle,casual,cat,catalog,catch,category,cattle,caught,cause,caution,cave,ceiling,celery,cement,census,century,cereal,certain,chair,chalk,champion,change,chaos,chapter,charge,chase,chat,cheap,check,cheese,chef,cherry,chest,chicken,chief,child,chimney,choice,choose,chronic,chuckle,chunk,churn,cigar,cinnamon,circle,citizen,city,civil,claim,clap,clarify,claw,clay,clean,clerk,clever,click,client,cliff,climb,clinic,clip,clock,clog,close,cloth,cloud,clown,club,clump,cluster,clutch,coach,coast,coconut,code,coffee,coil,coin,collect,color,column,combine,come,comfort,comic,common,company,concert,conduct,confirm,congress,connect,consider,control,convince,cook,cool,copper,copy,coral,core,corn,correct,cost,cotton,couch,country,couple,course,cousin,cover,coyote,crack,cradle,craft,cram,crane,crash,crater,crawl,crazy,cream,credit,creek,crew,cricket,crime,crisp,critic,crop,cross,crouch,crowd,crucial,cruel,cruise,crumble,crunch,crush,cry,crystal,cube,culture,cup,cupboard,curious,current,curtain,curve,cushion,custom,cute,cycle,dad,damage,damp,dance,danger,daring,dash,daughter,dawn,day,deal,debate,debris,decade,december,decide,decline,decorate,decrease,deer,defense,define,defy,degree,delay,deliver,demand,demise,denial,dentist,deny,depart,depend,deposit,depth,deputy,derive,describe,desert,design,desk,despair,destroy,detail,detect,develop,device,devote,diagram,dial,diamond,diary,dice,diesel,diet,differ,digital,dignity,dilemma,dinner,dinosaur,direct,dirt,disagree,discover,disease,dish,dismiss,disorder,display,distance,divert,divide,divorce,dizzy,doctor,document,dog,doll,dolphin,domain,donate,donkey,donor,door,dose,double,dove,draft,dragon,drama,drastic,draw,dream,dress,drift,drill,drink,drip,drive,drop,drum,dry,duck,dumb,dune,during,dust,dutch,duty,dwarf,dynamic,eager,eagle,early,earn,earth,easily,east,easy,echo,ecology,economy,edge,edit,educate,effort,egg,eight,either,elbow,elder,electric,elegant,element,elephant,elevator,elite,else,embark,embody,embrace,emerge,emotion,employ,empower,empty,enable,enact,end,endless,endorse,enemy,energy,enforce,engage,engine,enhance,enjoy,enlist,enough,enrich,enroll,ensure,enter,entire,entry,envelope,episode,equal,equip,era,erase,erode,erosion,error,erupt,escape,essay,essence,estate,eternal,ethics,evidence,evil,evoke,evolve,exact,example,excess,exchange,excite,exclude,excuse,execute,exercise,exhaust,exhibit,exile,exist,exit,exotic,expand,expect,expire,explain,expose,express,extend,extra,eye,eyebrow,fabric,face,faculty,fade,faint,faith,fall,false,fame,family,famous,fan,fancy,fantasy,farm,fashion,fat,fatal,father,fatigue,fault,favorite,feature,february,federal,fee,feed,feel,female,fence,festival,fetch,fever,few,fiber,fiction,field,figure,file,film,filter,final,find,fine,finger,finish,fire,firm,first,fiscal,fish,fit,fitness,fix,flag,flame,flash,flat,flavor,flee,flight,flip,float,flock,floor,flower,fluid,flush,fly,foam,focus,fog,foil,fold,follow,food,foot,force,forest,forget,fork,fortune,forum,forward,fossil,foster,found,fox,fragile,frame,frequent,fresh,friend,fringe,frog,front,frost,frown,frozen,fruit,fuel,fun,funny,furnace,fury,future,gadget,gain,galaxy,gallery,game,gap,garage,garbage,garden,garlic,garment,gas,gasp,gate,gather,gauge,gaze,general,genius,genre,gentle,genuine,gesture,ghost,giant,gift,giggle,ginger,giraffe,girl,give,glad,glance,glare,glass,glide,glimpse,globe,gloom,glory,glove,glow,glue,goat,goddess,gold,good,goose,gorilla,gospel,gossip,govern,gown,grab,grace,grain,grant,grape,grass,gravity,great,green,grid,grief,grit,grocery,group,grow,grunt,guard,guess,guide,guilt,guitar,gun,gym,habit,hair,half,hammer,hamster,hand,happy,harbor,hard,harsh,harvest,hat,have,hawk,hazard,head,health,heart,heavy,hedgehog,height,hello,helmet,help,hen,hero,hidden,high,hill,hint,hip,hire,history,hobby,hockey,hold,hole,holiday,hollow,home,honey,hood,hope,horn,horror,horse,hospital,host,hotel,hour,hover,hub,huge,human,humble,humor,hundred,hungry,hunt,hurdle,hurry,hurt,husband,hybrid,ice,icon,idea,identify,idle,ignore,ill,illegal,illness,image,imitate,immense,immune,impact,impose,improve,impulse,inch,include,income,increase,index,indicate,indoor,industry,infant,inflict,inform,inhale,inherit,initial,inject,injury,inmate,inner,innocent,input,inquiry,insane,insect,inside,inspire,install,intact,interest,into,invest,invite,involve,iron,island,isolate,issue,item,ivory,jacket,jaguar,jar,jazz,jealous,jeans,jelly,jewel,job,join,joke,journey,joy,judge,juice,jump,jungle,junior,junk,just,kangaroo,keen,keep,ketchup,key,kick,kid,kidney,kind,kingdom,kiss,kit,kitchen,kite,kitten,kiwi,knee,knife,knock,know,lab,label,labor,ladder,lady,lake,lamp,language,laptop,large,later,latin,laugh,laundry,lava,law,lawn,lawsuit,layer,lazy,leader,leaf,learn,leave,lecture,left,leg,legal,legend,leisure,lemon,lend,length,lens,leopard,lesson,letter,level,liar,liberty,library,license,life,lift,light,like,limb,limit,link,lion,liquid,list,little,live,lizard,load,loan,lobster,local,lock,logic,lonely,long,loop,lottery,loud,lounge,love,loyal,lucky,luggage,lumber,lunar,lunch,luxury,lyrics,machine,mad,magic,magnet,maid,mail,main,major,make,mammal,man,manage,mandate,mango,mansion,manual,maple,marble,march,margin,marine,market,marriage,mask,mass,master,match,material,math,matrix,matter,maximum,maze,meadow,mean,measure,meat,mechanic,medal,media,melody,melt,member,memory,mention,menu,mercy,merge,merit,merry,mesh,message,metal,method,middle,midnight,milk,million,mimic,mind,minimum,minor,minute,miracle,mirror,misery,miss,mistake,mix,mixed,mixture,mobile,model,modify,mom,moment,monitor,monkey,monster,month,moon,moral,more,morning,mosquito,mother,motion,motor,mountain,mouse,move,movie,much,muffin,mule,multiply,muscle,museum,mushroom,music,must,mutual,myself,mystery,myth,naive,name,napkin,narrow,nasty,nation,nature,near,neck,need,negative,neglect,neither,nephew,nerve,nest,net,network,neutral,never,news,next,nice,night,noble,noise,nominee,noodle,normal,north,nose,notable,note,nothing,notice,novel,now,nuclear,number,nurse,nut,oak,obey,object,oblige,obscure,observe,obtain,obvious,occur,ocean,october,odor,off,offer,office,often,oil,okay,old,olive,olympic,omit,once,one,onion,online,only,open,opera,opinion,oppose,option,orange,orbit,orchard,order,ordinary,organ,orient,original,orphan,ostrich,other,outdoor,outer,output,outside,oval,oven,over,own,owner,oxygen,oyster,ozone,pact,paddle,page,pair,palace,palm,panda,panel,panic,panther,paper,parade,parent,park,parrot,party,pass,patch,path,patient,patrol,pattern,pause,pave,payment,peace,peanut,pear,peasant,pelican,pen,penalty,pencil,people,pepper,perfect,permit,person,pet,phone,photo,phrase,physical,piano,picnic,picture,piece,pig,pigeon,pill,pilot,pink,pioneer,pipe,pistol,pitch,pizza,place,planet,plastic,plate,play,please,pledge,pluck,plug,plunge,poem,poet,point,polar,pole,police,pond,pony,pool,popular,portion,position,possible,post,potato,pottery,poverty,powder,power,practice,praise,predict,prefer,prepare,present,pretty,prevent,price,pride,primary,print,priority,prison,private,prize,problem,process,produce,profit,program,project,promote,proof,property,prosper,protect,proud,provide,public,pudding,pull,pulp,pulse,pumpkin,punch,pupil,puppy,purchase,purity,purpose,purse,push,put,puzzle,pyramid,quality,quantum,quarter,question,quick,quit,quiz,quote,rabbit,raccoon,race,rack,radar,radio,rail,rain,raise,rally,ramp,ranch,random,range,rapid,rare,rate,rather,raven,raw,razor,ready,real,reason,rebel,rebuild,recall,receive,recipe,record,recycle,reduce,reflect,reform,refuse,region,regret,regular,reject,relax,release,relief,rely,remain,remember,remind,remove,render,renew,rent,reopen,repair,repeat,replace,report,require,rescue,resemble,resist,resource,response,result,retire,retreat,return,reunion,reveal,review,reward,rhythm,rib,ribbon,rice,rich,ride,ridge,rifle,right,rigid,ring,riot,ripple,risk,ritual,rival,river,road,roast,robot,robust,rocket,romance,roof,rookie,room,rose,rotate,rough,round,route,royal,rubber,rude,rug,rule,run,runway,rural,sad,saddle,sadness,safe,sail,salad,salmon,salon,salt,salute,same,sample,sand,satisfy,satoshi,sauce,sausage,save,say,scale,scan,scare,scatter,scene,scheme,school,science,scissors,scorpion,scout,scrap,screen,script,scrub,sea,search,season,seat,second,secret,section,security,seed,seek,segment,select,sell,seminar,senior,sense,sentence,series,service,session,settle,setup,seven,shadow,shaft,shallow,share,shed,shell,sheriff,shield,shift,shine,ship,shiver,shock,shoe,shoot,shop,short,shoulder,shove,shrimp,shrug,shuffle,shy,sibling,sick,side,siege,sight,sign,silent,silk,silly,silver,similar,simple,since,sing,siren,sister,situate,six,size,skate,sketch,ski,skill,skin,skirt,skull,slab,slam,sleep,slender,slice,slide,slight,slim,slogan,slot,slow,slush,small,smart,smile,smoke,smooth,snack,snake,snap,sniff,snow,soap,soccer,social,sock,soda,soft,solar,soldier,solid,solution,solve,someone,song,soon,sorry,sort,soul,sound,soup,source,south,space,spare,spatial,spawn,speak,special,speed,spell,spend,sphere,spice,spider,spike,spin,spirit,split,spoil,sponsor,spoon,sport,spot,spray,spread,spring,spy,square,squeeze,squirrel,stable,stadium,staff,stage,stairs,stamp,stand,start,state,stay,steak,steel,stem,step,stereo,stick,still,sting,stock,stomach,stone,stool,story,stove,strategy,street,strike,strong,struggle,student,stuff,stumble,style,subject,submit,subway,success,such,sudden,suffer,sugar,suggest,suit,summer,sun,sunny,sunset,super,supply,supreme,sure,surface,surge,surprise,surround,survey,suspect,sustain,swallow,swamp,swap,swarm,swear,sweet,swift,swim,swing,switch,sword,symbol,symptom,syrup,system,table,tackle,tag,tail,talent,talk,tank,tape,target,task,taste,tattoo,taxi,teach,team,tell,ten,tenant,tennis,tent,term,test,text,thank,that,theme,then,theory,there,they,thing,this,thought,three,thrive,throw,thumb,thunder,ticket,tide,tiger,tilt,timber,time,tiny,tip,tired,tissue,title,toast,tobacco,today,toddler,toe,together,toilet,token,tomato,tomorrow,tone,tongue,tonight,tool,tooth,top,topic,topple,torch,tornado,tortoise,toss,total,tourist,toward,tower,town,toy,track,trade,traffic,tragic,train,transfer,trap,trash,travel,tray,treat,tree,trend,trial,tribe,trick,trigger,trim,trip,trophy,trouble,truck,true,truly,trumpet,trust,truth,try,tube,tuition,tumble,tuna,tunnel,turkey,turn,turtle,twelve,twenty,twice,twin,twist,two,type,typical,ugly,umbrella,unable,unaware,uncle,uncover,under,undo,unfair,unfold,unhappy,uniform,unique,unit,universe,unknown,unlock,until,unusual,unveil,update,upgrade,uphold,upon,upper,upset,urban,urge,usage,use,used,useful,useless,usual,utility,vacant,vacuum,vague,valid,valley,valve,van,vanish,vapor,various,vast,vault,vehicle,velvet,vendor,venture,venue,verb,verify,version,very,vessel,veteran,viable,vibrant,vicious,victory,video,view,village,vintage,violin,virtual,virus,visa,visit,visual,vital,vivid,vocal,voice,void,volcano,volume,vote,voyage,wage,wagon,wait,walk,wall,walnut,want,warfare,warm,warrior,wash,wasp,waste,water,wave,way,wealth,weapon,wear,weasel,weather,web,wedding,weekend,weird,welcome,west,wet,whale,what,wheat,wheel,when,where,whip,whisper,wide,width,wife,wild,will,win,window,wine,wing,wink,winner,winter,wire,wisdom,wise,wish,witness,wolf,woman,wonder,wood,wool,word,work,world,worry,worth,wrap,wreck,wrestle,wrist,write,wrong,yard,year,yellow,you,young,youth,zebra,zero,zone,zoo".split(",");
+
+// ============================================================================
+// BIP39 mnemonic
+// ============================================================================
+async function entropyToMnemonic(ent){
+  const h=new Uint8Array(await crypto.subtle.digest('SHA-256',ent));
+  const bits=new Array(132);
+  for(let i=0;i<128;i++) bits[i]=(ent[i>>3]&(1<<(7-(i&7))))!==0;
+  for(let i=0;i<4;i++) bits[128+i]=(h[0]&(1<<(7-i)))!==0;
+  const words=[];
+  for(let w=0;w<12;w++){let idx=0;for(let j=0;j<11;j++)if(bits[w*11+j])idx|=1<<(10-j);words.push(WORDLIST[idx]);}
+  return words.join(' ');
+}
+
+// ============================================================================
+// Key derivation
+// ============================================================================
+async function deriveKeypair(seed32){
+  const pfx=new TextEncoder().encode("blocknet_keygen");
+  const inp=new Uint8Array(pfx.length+32);
+  inp.set(pfx); inp.set(seed32,pfx.length);
+  const hash=new Uint8Array(await crypto.subtle.digest('SHA-512',inp));
+  const priv=scRed(hash);
+  const bp=[BX,BY,1n,fl(BX,BY)];
+  const pub=ristEnc(ptMul(priv,bp));
+  const privB=new Uint8Array(32); let s=priv;
+  for(let i=0;i<32;i++){privB[i]=Number(s&0xFFn);s>>=8n;}
+  return {priv:privB, pub};
+}
+
+async function mnemonicToSeed(mn){
+  const enc=new TextEncoder();
+  const km=await crypto.subtle.importKey('raw',enc.encode(mn.toLowerCase().trim()),'PBKDF2',false,['deriveBits']);
+  return new Uint8Array(await crypto.subtle.deriveBits({name:'PBKDF2',salt:enc.encode('mnemonic'),iterations:2048,hash:'SHA-512'},km,512));
+}
+
+function makeAddress(spendPub, viewPub){
+  const payload=new Uint8Array(64);
+  payload.set(spendPub); payload.set(viewPub,32);
+  const tag=new TextEncoder().encode("blocknet_stealth_address_checksum");
+  const net=new TextEncoder().encode("blocknet_mainnet");
+  const inp=new Uint8Array(tag.length+net.length+64);
+  inp.set(tag); inp.set(net,tag.length); inp.set(payload,tag.length+net.length);
+  const ck=sha3_256(inp);
+  const combined=new Uint8Array(68);
+  combined.set(payload); combined.set(ck.subarray(0,4),64);
+  return b58enc(combined);
+}
+
+// ============================================================================
+// Self-test against known vector
+// ============================================================================
+function hex(b){ return Array.from(b,x=>x.toString(16).padStart(2,'0')).join(''); }
+function fromHex(h){ const b=new Uint8Array(h.length/2); for(let i=0;i<b.length;i++) b[i]=parseInt(h.substr(i*2,2),16); return b; }
+
+async function selfTest(){
+  const el=document.getElementById('selftest');
+  try {
+    // Test 1: Ristretto basepoint encoding
+    const bp=[BX,BY,1n,fl(BX,BY)];
+    const bpEnc=ristEnc(bp);
+    const bpHex=hex(bpEnc);
+    if(bpHex!=="e2f2ae0a6abc4e71a884a961c500515f58e30b6aa582dd8db6a65945e08d2d76")
+      throw new Error("Ristretto basepoint mismatch: "+bpHex);
+
+    // Test 2: Full mnemonic → address
+    const mn="abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+    const seed=await mnemonicToSeed(mn);
+    if(hex(seed)!=="5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4")
+      throw new Error("BIP39 seed mismatch");
+
+    const spendKeys=await deriveKeypair(seed.slice(0,32));
+    const viewKeys=await deriveKeypair(seed.slice(32,64));
+
+    if(hex(spendKeys.priv)!=="02e928d1de6092f1dea31624b318bab91809cde1101717cba959e12adae5350c")
+      throw new Error("Spend privkey mismatch: "+hex(spendKeys.priv));
+    if(hex(spendKeys.pub)!=="be1f8f4fd4f1e16bccfa3ded896575245f76a46fd8fb46fc290b3d83c6deef22")
+      throw new Error("Spend pubkey mismatch: "+hex(spendKeys.pub));
+    if(hex(viewKeys.pub)!=="9ec98531ad3fff2ffaadfd6486d85cb8ed2877b45636f0f3ee37f58bde25050c")
+      throw new Error("View pubkey mismatch: "+hex(viewKeys.pub));
+
+    const addr=makeAddress(spendKeys.pub,viewKeys.pub);
+    if(addr!=="Rsfanp2ATe2gw6YrCakikgKgEwjHBViqXoju9F85nAPDaL8nzHKr9zK8jZdJWTEWt1fD1ar9uXpSKPooS9CTKP8XtUf3i")
+      throw new Error("Address mismatch: "+addr);
+
+    el.className='selftest pass';
+    el.textContent='self-test passed — crypto verified';
+    document.getElementById('genBtn').disabled=false;
+  } catch(e) {
+    el.className='selftest fail';
+    el.textContent='self-test failed: '+e.message;
+    document.getElementById('genBtn').disabled=true;
+  }
+}
+
+// ============================================================================
+// UI
+// ============================================================================
+let lastMnemonic='', lastAddr='';
+
+function copyText(which){
+  const text=which==='seed'?lastMnemonic:lastAddr;
+  if(!text) return;
+  navigator.clipboard.writeText(text).then(()=>{
+    const btns=document.querySelectorAll('.copy-btn');
+    const btn=which==='seed'?btns[0]:btns[1];
+    btn.textContent='copied'; btn.classList.add('copied');
+    setTimeout(()=>{ btn.textContent='copy'; btn.classList.remove('copied'); },1500);
+  });
+}
+
+async function generate(){
+  const btn=document.getElementById('genBtn');
+  btn.disabled=true; btn.textContent='generating…';
+  // Yield to repaint
+  await new Promise(r=>setTimeout(r,50));
+  try {
+    const entropy=new Uint8Array(16);
+    crypto.getRandomValues(entropy);
+    const mnemonic=await entropyToMnemonic(entropy);
+    const seed=await mnemonicToSeed(mnemonic);
+    const spendKeys=await deriveKeypair(seed.slice(0,32));
+    const viewKeys=await deriveKeypair(seed.slice(32,64));
+    const addr=makeAddress(spendKeys.pub,viewKeys.pub);
+
+    lastMnemonic=mnemonic; lastAddr=addr;
+
+    // Display seed words
+    const grid=document.getElementById('seedGrid');
+    grid.innerHTML='';
+    mnemonic.split(' ').forEach((w,i)=>{
+      const div=document.createElement('div');
+      div.className='seed-word';
+      div.innerHTML='<span>'+(i+1)+'.</span> '+w;
+      grid.appendChild(div);
+    });
+
+    document.getElementById('addrBox').textContent=addr;
+    document.getElementById('output').style.display='block';
+  } catch(e) {
+    alert('Generation failed: '+e.message);
+  }
+  btn.disabled=false; btn.textContent='Generate New Wallet';
+}
+
+// Run self-test on load
+document.getElementById('genBtn').disabled=true;
+selfTest();
+</script>
+</body>
+</html>
